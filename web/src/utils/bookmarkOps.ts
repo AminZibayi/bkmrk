@@ -1,64 +1,67 @@
 import { Folder, Bookmark } from "../../../src/types.js";
 
+const TRACKER_PARAMS = [
+  "utm_source",
+  "utm_medium",
+  "utm_campaign",
+  "utm_term",
+  "utm_content",
+  "gclid",
+  "fbclid",
+  "msclkid",
+  "yclid",
+] as const;
+
+function normalizeBookmarkUrl(rawUrl: string): { normalizedUrl: string; host: string | null } {
+  const trimmed = rawUrl.trim();
+  try {
+    const urlObj = new URL(trimmed);
+    return {
+      normalizedUrl: urlObj.origin + urlObj.pathname + urlObj.search,
+      host: urlObj.hostname.replace(/^www\./, ""),
+    };
+  } catch {
+    return { normalizedUrl: trimmed, host: null };
+  }
+}
+
+function mapFolderBookmarks(folder: Folder, transform: (bookmark: Bookmark) => Bookmark): Folder {
+  return {
+    ...folder,
+    children: folder.children.map((child) =>
+      child.type === "folder" ? mapFolderBookmarks(child, transform) : transform(child)
+    ),
+  };
+}
+
 /**
  * Deep clones a folder structure.
  */
 export function cloneFolder(folder: Folder): Folder {
-  return {
-    ...folder,
-    children: folder.children.map((child) => {
-      if (child.type === "folder") {
-        return cloneFolder(child);
-      }
-      return { ...child };
-    }),
-  };
+  return mapFolderBookmarks(folder, (bookmark) => ({ ...bookmark }));
 }
 
 /**
  * Recursively cleans tracking parameters from bookmark URLs in a folder.
  */
 export function cleanFolderUrls(folder: Folder): Folder {
-  const trackerParams = [
-    "utm_source",
-    "utm_medium",
-    "utm_campaign",
-    "utm_term",
-    "utm_content",
-    "gclid",
-    "fbclid",
-    "msclkid",
-    "yclid",
-  ];
-
-  const clean = (f: Folder): Folder => {
-    return {
-      ...f,
-      children: f.children.map((child) => {
-        if (child.type === "folder") {
-          return clean(child);
+  return mapFolderBookmarks(cloneFolder(folder), (child) => {
+    try {
+      const urlObj = new URL(child.url);
+      let changed = false;
+      TRACKER_PARAMS.forEach((param) => {
+        if (urlObj.searchParams.has(param)) {
+          urlObj.searchParams.delete(param);
+          changed = true;
         }
+      });
 
-        try {
-          const urlObj = new URL(child.url);
-          let changed = false;
-          trackerParams.forEach((param) => {
-            if (urlObj.searchParams.has(param)) {
-              urlObj.searchParams.delete(param);
-              changed = true;
-            }
-          });
-
-          return changed ? { ...child, url: urlObj.toString() } : child;
-        } catch {
-          // If URL is invalid, return it unmodified
-          return child;
-        }
-      }),
-    };
-  };
-
-  return clean(cloneFolder(folder));
+      return changed ? { ...child, url: urlObj.toString() } : child;
+    } catch {
+      // If URL is invalid, return it unmodified
+      return child;
+    }
+  });
 }
 
 /**
@@ -76,12 +79,7 @@ export function deduplicateFolder(folder: Folder): { cleanTree: Folder; removedC
       if (child.type === "folder") {
         newChildren.push(dedup(child));
       } else {
-        // Normalize URL for comparison (e.g. strip trailing slash)
-        let normalizedUrl = child.url.trim();
-        try {
-          const urlObj = new URL(normalizedUrl);
-          normalizedUrl = urlObj.origin + urlObj.pathname + urlObj.search;
-        } catch {}
+        const { normalizedUrl } = normalizeBookmarkUrl(child.url);
 
         if (seenUrls.has(normalizedUrl)) {
           removedCount++;
@@ -127,15 +125,9 @@ export function getStats(folder: Folder): BookmarkStats {
       } else {
         totalBookmarks++;
 
-        let normalizedUrl = child.url.trim();
-        try {
-          const urlObj = new URL(normalizedUrl);
-          normalizedUrl = urlObj.origin + urlObj.pathname + urlObj.search;
-          const host = urlObj.hostname.replace(/^www\./, "");
-          domainCounts[host] = (domainCounts[host] || 0) + 1;
-        } catch {
-          domainCounts["invalid-url"] = (domainCounts["invalid-url"] || 0) + 1;
-        }
+        const { normalizedUrl, host } = normalizeBookmarkUrl(child.url);
+        const domainKey = host ?? "invalid-url";
+        domainCounts[domainKey] = (domainCounts[domainKey] || 0) + 1;
 
         if (seenUrls.has(normalizedUrl)) {
           duplicateCount++;
